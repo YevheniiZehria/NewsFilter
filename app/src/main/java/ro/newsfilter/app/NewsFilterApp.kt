@@ -3,7 +3,6 @@ package ro.newsfilter.app
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.os.Build
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
@@ -44,37 +43,35 @@ class NewsFilterApp : Application(), Configuration.Provider {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val notificationManager = getSystemService(NotificationManager::class.java)
+        val notificationManager = getSystemService(NotificationManager::class.java)
 
-            val dailyChannel = NotificationChannel(
-                NOTIFICATION_CHANNEL_ID,
-                getString(R.string.channel_name_news),
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = getString(R.string.channel_desc_news)
-            }
-            notificationManager.createNotificationChannel(dailyChannel)
-
-            val marketChannel = NotificationChannel(
-                MARKET_CHANNEL_ID,
-                getString(R.string.channel_name_market),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = getString(R.string.channel_desc_market)
-            }
-            notificationManager.createNotificationChannel(marketChannel)
-
-            val audioChannel = NotificationChannel(
-                AUDIO_CHANNEL_ID,
-                getString(R.string.channel_name_audio),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.channel_desc_audio)
-                setShowBadge(false)
-            }
-            notificationManager.createNotificationChannel(audioChannel)
+        val dailyChannel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            getString(R.string.channel_name_news),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = getString(R.string.channel_desc_news)
         }
+        notificationManager.createNotificationChannel(dailyChannel)
+
+        val marketChannel = NotificationChannel(
+            MARKET_CHANNEL_ID,
+            getString(R.string.channel_name_market),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = getString(R.string.channel_desc_market)
+        }
+        notificationManager.createNotificationChannel(marketChannel)
+
+        val audioChannel = NotificationChannel(
+            AUDIO_CHANNEL_ID,
+            getString(R.string.channel_name_audio),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.channel_desc_audio)
+            setShowBadge(false)
+        }
+        notificationManager.createNotificationChannel(audioChannel)
     }
 
     companion object {
