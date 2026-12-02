@@ -11,9 +11,13 @@ Documentația completă: [DOCUMENTATIE.md](DOCUMENTATIE.md) · Configurare Fireb
 - **Două Activity-uri:** `AuthActivity` (autentificare, LAUNCHER) → `MainActivity` (Onboarding, Feed, Salvate, Setări, Detaliu).
 - **Autentificare Firebase:** email + parolă, cont nou și **Continuă cu Google** (Credential Manager → token ID verificat de Firebase). Datele personale din Firestore sunt protejate de reguli de securitate (`request.auth.uid`). Fără Firebase nu există acces.
 - **Feed offline-first:** lista vine din cache-ul Room (deschidere instantanee, funcționează offline); sincronizarea **incrementală** cu Firestore rulează în fundal (la deschidere, pull-to-refresh, la revenirea rețelei și periodic cu WorkManager).
-- **Smart Digest:** jobul de sincronizare (GitHub Actions, la 30 min) descarcă 6 feed-uri BBC, extrage textul complet și generează cu Gemini 2-3 idei cheie, etichete, impactul pe cursul valutar și **„Aprofundează subiectul”**.
-- **Market Pulse:** EUR/RON, USD/RON, BTC/USD în timp real (listener Firestore), grafic istoric 1 Z – Max cu știrile care au influențat cursul, convertor valutar.
-- **Favorite și voturi per cont** în Firestore (`users/{uid}/bookmarks`, `users/{uid}/votes`), restaurate la autentificare.
+- **Smart Digest:** jobul de sincronizare (GitHub Actions, la 30 min) descarcă 8 feed-uri BBC, extrage textul complet și generează cu Gemini titlul în română, 2-3 idei cheie, etichete, impactul pe cursul valutar și **„Aprofundează subiectul”**.
+- **Știri locale 📍:** oraș / țară aleși în Setări; descărcate direct pe dispozitiv din Bing News RSS (rezervă: Google News RSS), cu textul și imaginea (`og:image`) extrase din pagina editorului și rezumat Gemini pe dispozitiv (fără cheie → rezumat extractiv offline).
+- **Căutare și „🔥 Trending azi”:** filtrare în timp real a feed-ului; știrile zilei ordonate după voturile comunității.
+- **Voturile comunității:** 👍/👎 per cont (`users/{uid}/votes`) + contoare publice pe articol, actualizate atomic (batch validat de regulile Firestore); pentru știrile locale votul rămâne pe dispozitiv.
+- **Market Pulse:** EUR/RON, USD/RON, BTC/USD în timp real (listener Firestore), grafic istoric 1 Z – Max cu știrile care au influențat cursul, convertor valutar; **alerte de piață** opționale (topic FCM `market_alerts`: mișcări bruște de curs și știri cu impact mare).
+- **Ascultă pachetul:** citire cu Text-to-Speech într-un serviciu foreground (`mediaPlayback`) cu mini-player și controale în notificare; viteză reglabilă și preset de voce „Narator”.
+- **Favorite per cont** în Firestore (`users/{uid}/bookmarks`), restaurate la autentificare; articolele citite rămân estompate în feed 2 ore.
 - **Evenimente multiple:** tap pe card → detaliu; **apăsare lungă** → vibrație + meniu contextual (Salvează, Marchează ca citit, Distribuie, Deschide în browser).
 - **Meniu „⋮”:** reîmprospătare, resetarea istoricului de citire, deconectare.
 - **Senzor:** „Scutură pentru știri noi” (accelerometru, cu debouncing), comutator în Setări.

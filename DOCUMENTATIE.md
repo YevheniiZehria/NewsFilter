@@ -118,7 +118,7 @@ Toate versiunile sunt centralizate în `gradle/libs.versions.toml`.
 
 ```
  ┌───────────────────────────────────────┐
- │ GitHub Actions — la 30 min (gratuit)  │   RSS BBC (6 feed-uri) → scraping → Gemini
+ │ GitHub Actions — la 30 min (gratuit)  │   RSS BBC (8 feed-uri) → scraping → Gemini
  │ sync/index.mjs  (firebase-admin)      │   Frankfurter (BCE) + CoinGecko
  └───────────────────┬───────────────────┘
                      │ scrie (Admin SDK, ocolește regulile)
@@ -164,8 +164,9 @@ Rulează la fiecare 30 de minute (și manual, *Run workflow*), cu secretele `FIR
 1. **Cursuri valutare** (`lib/market.mjs`): EUR/RON și USD/RON de la BCE (Frankfurter), BTC/USD de la
    CoinGecko → `market/pulse`; adaugă un punct în `market_history/{PERECHE}_intraday` (la 30 min,
    păstrat 30 de zile); o dată pe zi actualizează `{PERECHE}_daily` (BCE 5 ani, BTC 365 de zile).
-2. **Știri** (`lib/rss.mjs`): 6 feed-uri BBC (tech, economy, sport, science, health, world);
-   **categoria = feed-ul**; deduplicare după URL.
+2. **Știri** (`lib/rss.mjs`): 8 feed-uri BBC (tech, economy, sport, science, health, world, politics,
+   entertainment); **categoria = feed-ul**; deduplicare după URL. Categoria `local` nu vine din job:
+   știrile locale se descarcă direct pe dispozitiv (§7.6).
 3. **Text complet** (`lib/scrape.mjs`): paragrafele articolului (max. 15.000 caractere);
    **timpul de citire** = `max(1, round(cuvinte / 200))`, calculat pe textul complet.
 4. **Smart Digest cu Gemini** (`lib/gemini.mjs`, `gemini-flash-lite-latest`): 5 articole per cerere,
@@ -188,8 +189,8 @@ Credential Manager este verificat de Firebase). Profilul este oglindit în `user
 
 | Colecție | Citire | Scriere |
 |---|---|---|
-| `articles`, `market`, `market_history` | orice utilizator autentificat | nimeni (doar jobul, prin Admin SDK) |
-| `users/{uid}/**` | doar proprietarul (`request.auth.uid == uid`) | doar proprietarul |
+| `articles`, `market`, `market_history` | orice utilizator autentificat | doar jobul (Admin SDK); excepție: contoarele `upvotes` / `downvotes` din `articles`, modificate cu exact ±1 în același batch cu votul utilizatorului |
+| `users/{uid}`, `bookmarks`, `votes` | doar proprietarul (`request.auth.uid == uid`) | doar proprietarul, cu chei și dimensiuni validate (votul doar împreună cu contoarele articolului) |
 | orice altceva (ex. `meta`) | nimeni | nimeni |
 
 ---
@@ -198,7 +199,7 @@ Credential Manager este verificat de Firebase). Profilul este oglindit în `user
 
 | Document | Câmpuri |
 |---|---|
-| `articles/{id}` | `title`, `source`, `imageUrl`, `summary`, `articleUrl`, `readTimeMinutes`, `category` (slug din `Category`), `publishedAt` (ISO 8601), `fullContent`, `aiSummary`, `aiBullets[]`, `aiTags[]`, `deepDive`, `affectedCurrency`, `marketSentiment`, `marketImpactNote`, `aiProcessed`, `updatedAt` (timestamp) |
+| `articles/{id}` | `title`, `source`, `imageUrl`, `summary`, `articleUrl`, `readTimeMinutes`, `category` (slug din `Category`), `publishedAt` (ISO 8601), `fullContent`, `aiTitle` (titlul în română), `aiSummary`, `aiBullets[]`, `aiTags[]`, `deepDive`, `affectedCurrency`, `marketSentiment`, `marketImpactNote`, `marketImpactStrength` (1-3), `aiProcessed`, `upvotes` / `downvotes` (voturile comunității), `updatedAt` (timestamp) |
 | `market/pulse` | `rates.{EUR_RON, USD_RON, BTC_USD}` = `{pair, rate, changePercent, source, updatedAt}` |
 | `market_history/{PERECHE}_intraday` | `points: [{t: ms, v: curs}]` — la 30 min, ultimele 30 de zile (graficele 1 Z / 5 Z / 1 L) |
 | `market_history/{PERECHE}_daily` | `points: [{t, v}]` — zilnic, max. 5 ani (graficele 1 A / Max) |
@@ -239,12 +240,12 @@ Credential Manager este verificat de Firebase). Profilul este oglindit în `user
 - **`NewsArticle`** — model pur cu `isRead`, `isBookmarked` și proprietăți derivate `categoryLabel`, `categoryEmoji`.
 - **`Category`** (enum) — 9 categorii cu slug, etichetă în română și emoji:
   `tech 💻, sport ⚽, economy 📈, politics 🏛️, science 🔬, local 📍, health 🏥, entertainment 🎬, world 🌍`.
-- **`NewsRepository`** — contract offline-first: `observeFeed` (Flow din Room), `syncFeed`, `syncBookmarks`, `requestDeepDive`, `sendFeedback`, `setUserVote`, `markAsRead`, `resetReadHistory`, `setBookmarked`, `getBookmarkedArticles`, `getArticleById`, `clearOldCache`.
+- **`NewsRepository`** — contract offline-first: `observeFeed(categories, query)` (Flow din Room), `syncFeed`, `syncLocalNews`, `syncBookmarks`, `requestDeepDive`, `setVote`, `observeTrending`, `markAsRead`, `resetReadHistory`, `setBookmarked`, `getBookmarkedArticles`, `getArticleById`, `observeArticle`, `clearOldCache`.
 - **`MarketRepository`** — `observeMarketPulse` (Flow în timp real), `fetchMarketHistory`, `cachedMarketHistory`.
 
 ### 7.4 `data`
 
-**Room — tabela `news` (`NewsEntity`)**: aceleași câmpuri ca documentele `articles` + flag-uri locale `is_read`, `is_bookmarked`, `user_vote` și `cached_at`. O singură tabelă servește drept cache, favorite și istoric de citire.
+**Room — tabela `news` (`NewsEntity`)**: aceleași câmpuri ca documentele `articles` + flag-uri locale `is_read`, `read_at`, `is_bookmarked`, `user_vote` și `cached_at`. O singură tabelă servește drept cache, favorite și istoric de citire. Schema este la **versiunea 8**, cu migrări explicite `MIGRATION_1_2` … `MIGRATION_7_8` și schemele exportate în `app/schemas/`.
 
 **`NewsDao`**: `insertAll` / `insert` (REPLACE), `getNewsByCategories` (Flow), `getBookmarkedArticles` (Flow), `getArticleById`, `markAsRead`, `toggleBookmark` (`NOT is_bookmarked`), `getReadArticleIds`, `clearOldCache` (păstrează favoritele), `clearAllNonBookmarked`.
 
@@ -259,6 +260,8 @@ Credential Manager este verificat de Firebase). Profilul este oglindit în `user
 | `daily_notification_enabled` | false |
 | `notification_hour` / `notification_minute` | 08:00 |
 | `shake_to_refresh` | true |
+| `market_alerts_enabled` | false (abonarea la topicul FCM `market_alerts`) |
+| `local_city` / `local_country` | gol (locația pentru știrile locale) |
 | `is_logged_in`, `firebase_uid`, `user_email`, `user_name`, `auth_provider` | oglinda sesiunii Firebase |
 | `last_feed_sync_us` | cursorul sincronizării incrementale (cel mai nou `updatedAt`, µs) |
 
@@ -278,6 +281,15 @@ Credential Manager este verificat de Firebase). Profilul este oglindit în `user
 - **`NewsSyncWorker`** / `NewsSyncScheduler` — sincronizare periodică din Firestore la 3 ore (doar cu rețea și sesiune activă).
 - **`NotificationScheduler`** — programează un `PeriodicWorkRequest` la 24 h, cu întârziere inițială calculată până la ora aleasă (unic, politica `UPDATE`); are și metodă de anulare.
 - **`DailyNewsNotificationWorker`** (`@HiltWorker`) — citește preferințele, cere pachetul de știri (categorii implicite `tech, economy, sport` dacă nu sunt alese) și afișează o notificare `BigTextStyle` cu primele 3 titluri; la eroare → `Result.retry()`.
+
+### 7.6 Funcționalități extinse
+
+- **Știri locale** (`data/remote/localnews/`): `BingNewsRssSource` (sursa principală; linkul Bing conține URL-ul real al editorului, imaginea vine din `News:Image`) și `GoogleNewsRssSource` (rezervă, fără imagine în RSS). `LocalArticleExtractor` descarcă pagina editorului (urmează redirecționările, decodează ID-urile Google News vechi), extrage paragrafele și `og:image` / `twitter:image` (rezolvată ca URL absolut HTTPS). `LocalNewsAiEnricher` generează rezumatul, ideile cheie și aprofundarea cu Gemini pe dispozitiv (cheia opțională `GEMINI_API_KEY` din `local.properties`), altfel un rezumat extractiv offline. Articolele au ID-ul `local_<sha1>` și nu ajung în Firestore.
+- **Imagini:** `ArticleImage` (Coil) afișează imaginea cu shimmer la încărcare și, dacă URL-ul lipsește sau descărcarea eșuează, un fundal în culoarea categoriei cu emoji. La resincronizare, imaginea editorului salvată la îmbogățire are prioritate față de miniatura din RSS.
+- **Voturi și Trending:** `setVote` actualizează optimist Room, apoi trimite votul și `FieldValue.increment(±1)` pe contoare într-un singur batch; la eșec revine la votul anterior și afișează un mesaj. „🔥 Trending azi” = știrile de azi din cache, ordonate după voturile pozitive. Voturile pentru știrile locale rămân doar pe dispozitiv.
+- **Alerte de piață (FCM):** jobul (`sync/lib/notify.mjs`) trimite pe topicul `market_alerts` mișcările de curs ≥ 1,5% și cel mult o știre cu impact mare per rulare; aplicația se abonează din Setări (`MarketAlerts`, `NewsFilterMessagingService`).
+- **Audio (TTS):** `NewsAudioPlayer` (stare `StateFlow`) + `NewsAudioService` (foreground `mediaPlayback`, notificare cu Anterior / Pauză / Următorul / Oprește); limba română dacă e instalată, viteza 0,85×–1,5×, preset „Narator” (vocea, tonul, viteza și pauza din `local.properties`).
+- **Perioada de grație:** un articol citit rămâne estompat în feed 2 ore (`read_at`, `READ_GRACE_PERIOD_MS`), apoi dispare din pachet.
 
 ---
 
@@ -354,7 +366,7 @@ Test local al jobului, fără scrieri: `cd sync && npm ci && node index.mjs --dr
 7. ✅ **Rezolvat.** ~~**Flash de Onboarding la pornire:** `SettingsViewModel.preferences` pornește cu `UserPreferences()` (`onboardingCompleted = false`), deci `startDestination` e inițial Onboarding chiar și pentru utilizatorii existenți. Afișați un splash/loading până la prima valoare reală din DataStore.~~
 8. ✅ **Rezolvat.** ~~**Feed-ul nu reacționează la schimbarea categoriilor din Setări** — preferințele sunt citite o singură dată cu `.first()` în `init`.~~
 9. ✅ **Rezolvat** (`TimePickerDialog` în Setări + sincronizare cu permisiunea). ~~**Ora notificării nu poate fi schimbată din UI** (textul spune fix 08:00), deși există `updateNotificationTime`. Notificarea nu se reprogramează după reinstalare/repornire decât prin WorkManager (OK), dar switch-ul poate rămâne activ dacă permisiunea e revocată ulterior.~~
-10. ✅ **Parțial rezolvat.** Ingestia acoperă 6 feed-uri BBC (tech, economy, sport, science, health, world), categoria fiind dată de feed. Categoriile `politics`, `local`, `entertainment` nu au încă o sursă.
+10. ✅ **Rezolvat.** Ingestia acoperă 8 feed-uri BBC (tech, economy, sport, science, health, world, politics, entertainment), categoria fiind dată de feed; categoria `local` vine din Bing / Google News RSS, direct pe dispozitiv (§7.6).
 11. ✅ **Rezolvat.** Rezumatul, ideile cheie și aprofundarea sunt generate de Gemini, iar timpul de citire se calculează pe textul complet al articolului.
 12. **Nu există teste** (nici unit, nici instrumented), deși `testInstrumentationRunner` e configurat și dependențele de test lipsesc.
 
