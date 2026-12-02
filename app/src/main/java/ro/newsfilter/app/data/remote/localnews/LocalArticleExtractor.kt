@@ -52,18 +52,79 @@ class LocalArticleExtractor @Inject constructor() {
     }
 
     /**
-     * `og:image` (sau `twitter:image`) ca URL absolut HTTPS: rezolvă adresele relative / „//cdn…”
-     * față de pagină și trece http → https (aplicația blochează traficul necriptat).
+     * Imaginea articolului ca URL absolut HTTPS, în ordinea: `og:image` / `twitter:image`,
+     * JSON-LD `"image"`, `<link rel="image_src">`, prima imagine mare din `<article>`.
+     * Rezolvă adresele relative / „//cdn…” față de pagină, trece http → https (aplicația blochează
+     * traficul necriptat) și sare peste SVG / logouri / iconițe (Coil nu le afișează sau nu sunt poze).
      */
     private fun imageUrlOf(html: String, pageUrl: String): String? {
-        val raw = metaContent(html, "og:image") ?: metaContent(html, "og:image:url")
-            ?: metaContent(html, "twitter:image") ?: return null
-        val absolute = runCatching { URL(URL(pageUrl), raw).toString() }.getOrNull() ?: return null
+        val candidates = sequenceOf(
+            { metaContent(html, "og:image") },
+            { metaContent(html, "og:image:secure_url") },
+            { metaContent(html, "og:image:url") },
+            { metaContent(html, "twitter:image") },
+            { metaContent(html, "twitter:image:src") },
+            { jsonLdImage(html) },
+            { linkImageSrc(html) },
+            { firstLargeImage(html) }
+        )
+        return candidates.mapNotNull { it() }
+            .mapNotNull { absoluteHttps(it, pageUrl) }
+            .firstOrNull { !it.looksLikeLogo() }
+    }
+
+    private fun absoluteHttps(raw: String, pageUrl: String): String? {
+        if (raw.startsWith("data:")) return null
+        val absolute = runCatching { URL(URL(pageUrl), raw.trim()).toString() }.getOrNull() ?: return null
         return when {
             absolute.startsWith("https://") -> absolute
             absolute.startsWith("http://") -> "https://" + absolute.removePrefix("http://")
             else -> null
         }
+    }
+
+    /** `"image": "…"`, `"image": {"url": "…"}` sau primul element din `"image": [ … ]` din JSON-LD. */
+    private fun jsonLdImage(html: String): String? {
+        val scripts = Regex("(?is)<script[^>]+application/ld\\+json[^>]*>(.*?)</script>").findAll(html)
+        val image = Regex(
+            "(?s)\"image\"\\s*:\\s*(?:\\[\\s*)?(?:\"([^\"]+)\"|\\{[^{}]*?\"(?:url|contentUrl)\"\\s*:\\s*\"([^\"]+)\")"
+        )
+        for (script in scripts) {
+            val match = image.find(script.groupValues[1]) ?: continue
+            val url = match.groupValues[1].ifEmpty { match.groupValues[2] }.replace("\\/", "/")
+            if (url.isNotBlank()) return url
+        }
+        return null
+    }
+
+    private fun linkImageSrc(html: String): String? {
+        val tag = Regex("(?is)<link[^>]+rel\\s*=\\s*[\"']?image_src[\"']?[^>]*>").find(html)?.value ?: return null
+        return attribute(tag, "href")
+    }
+
+    /**
+     * Prima `<img>` din `<article>` (sau din pagină, fără meniuri / antet / subsol) care pare o poză:
+     * lățime ≥ [MIN_IMAGE_WIDTH] dacă e declarată, altfel extensie de poză. Suportă lazy-loading (`data-src`).
+     */
+    private fun firstLargeImage(html: String): String? {
+        val cleaned = html.replace(Regex("(?is)<(script|style|noscript|nav|header|footer|aside)[^>]*>.*?</\\1>"), " ")
+        val scope = Regex("(?is)<article[^>]*>(.*?)</article>").find(cleaned)?.groupValues?.get(1) ?: cleaned
+        return Regex("(?is)<img\\b[^>]*>").findAll(scope).mapNotNull { match ->
+            val tag = match.value
+            val src = listOf("data-src", "data-lazy-src", "data-original", "src")
+                .firstNotNullOfOrNull { name -> attribute(tag, name)?.takeIf { it.isNotBlank() && !it.startsWith("data:") } }
+                ?: return@mapNotNull null
+            val width = attribute(tag, "width")?.takeWhile { it.isDigit() }?.toIntOrNull()
+            val ok = if (width != null) width >= MIN_IMAGE_WIDTH
+            else Regex("(?i)\\.(jpe?g|png|webp)(\\?|$)").containsMatchIn(src)
+            src.takeIf { ok }
+        }.firstOrNull { !it.looksLikeLogo() }
+    }
+
+    private fun String.looksLikeLogo(): Boolean {
+        val path = substringBefore('?').lowercase()
+        return path.endsWith(".svg") || path.endsWith(".gif") ||
+            LOGO_HINTS.any { path.substringAfterLast('/').contains(it) || path.contains("/$it") }
     }
 
     private class Page(val finalUrl: String, val html: String)
@@ -127,8 +188,14 @@ class LocalArticleExtractor @Inject constructor() {
     private fun metaContent(html: String, name: String): String? {
         val tag = Regex("(?is)<meta[^>]+(?:property|name)\\s*=\\s*[\"']${Regex.escape(name)}[\"'][^>]*>").find(html)?.value
             ?: return null
-        val content = Regex("(?is)content\\s*=\\s*[\"']([^\"']*)[\"']").find(tag)?.groupValues?.get(1) ?: return null
-        return htmlToText(content).takeIf { it.isNotBlank() }
+        return attribute(tag, "content")?.let(::htmlToText)?.takeIf { it.isNotBlank() }
+    }
+
+    /** Valoarea unui atribut HTML; ghilimelele duble pot conține apostrof și invers (ex. „L'Express”). */
+    private fun attribute(tag: String, name: String): String? {
+        val match = Regex("(?is)(?:^|\\s)${Regex.escape(name)}\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))").find(tag)
+            ?: return null
+        return match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
     }
 
     private fun htmlToText(fragment: String): String =
@@ -178,6 +245,8 @@ class LocalArticleExtractor @Inject constructor() {
         const val MAX_TEXT_CHARS = 12_000
         const val MIN_PARAGRAPH_CHARS = 60
         const val MIN_ARTICLE_WORDS = 60
+        const val MIN_IMAGE_WIDTH = 300
+        val LOGO_HINTS = listOf("logo", "icon", "favicon", "avatar", "placeholder", "sprite", "blank", "pixel", "spacer", "1x1")
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
         val BOILERPLATE = listOf(
             "cookie", "abonează", "aboneaza", "newsletter", "toate drepturile", "copyright",
