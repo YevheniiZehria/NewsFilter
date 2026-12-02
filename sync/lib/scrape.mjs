@@ -8,10 +8,18 @@ const stripHtml = (s) => s
   .replace(/<script[\s\S]*?<\/script>/gi, '')
   .replace(/<style[\s\S]*?<\/style>/gi, '')
   .replace(/<[^>]+>/g, ' ')
-  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+  .replace(/&nbsp;/g, ' ')
   .replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-  .replace(/&#39;|&apos;/g, "'")
+  .replace(/&apos;/g, "'")
+  // Entități numerice (BBC folosește ex. &#x27; pentru apostrof); &amp; ultimul, ca să nu decodăm de două ori.
+  .replace(/&#x([0-9a-f]+);/gi, (m, h) => safeCodePoint(parseInt(h, 16), m))
+  .replace(/&#(\d+);/g, (m, d) => safeCodePoint(Number(d), m))
+  .replace(/&amp;/g, '&')
   .replace(/\s+/g, ' ').trim();
+
+function safeCodePoint(code, fallback) {
+  try { return String.fromCodePoint(code); } catch { return fallback; }
+}
 
 /** Extrage textul articolului dintr-o pagină BBC (paragrafele din <article>), max. 15.000 caractere. */
 export function extractBBCContent(html) {

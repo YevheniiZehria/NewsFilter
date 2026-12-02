@@ -21,7 +21,7 @@ export function rateAlerts(moves) {
     .map((m) => ({ ...m, pct: round(((m.rate - m.previous) / m.previous) * 100, 2) }))
     .filter((m) => Math.abs(m.pct) >= RATE_THRESHOLD_PCT)
     .map((m) => ({
-      title: `${m.pct > 0 ? '📈' : '📉'} ${m.pair} a ${m.pct > 0 ? 'crescut' : 'scăzut'} cu ${fmtPct(m.pct)}`,
+      title: `${m.pct > 0 ? '📈' : '📉'} ${m.pair} a ${m.pct > 0 ? 'crescut' : 'scăzut'} cu ${fmtPct(Math.abs(m.pct)).replace('+', '')}`,
       body: `Curs nou: ${fmtRate(m.pair, m.rate)} — vezi impactul în NewsFilter`,
       data: { type: 'rate', pair: m.pair }
     }));
