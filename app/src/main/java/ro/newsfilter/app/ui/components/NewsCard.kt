@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Card
@@ -40,9 +41,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -57,10 +61,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import ro.newsfilter.app.core.util.PublishedDate
 import ro.newsfilter.app.domain.model.MarketSentiment
 import ro.newsfilter.app.domain.model.NewsArticle
 
 private val HeroShape = RoundedCornerShape(20.dp)
+
+/** Indicator pentru articolele încă neprocesate de AI (titlu / rezumat în engleză). */
+private const val UNTRANSLATED_LABEL = "EN · traducere în curs"
 private val CompactShape = RoundedCornerShape(16.dp)
 private val ThumbnailShape = RoundedCornerShape(14.dp)
 
@@ -69,7 +77,7 @@ private val ThumbnailShape = RoundedCornerShape(14.dp)
  * pagină a unei reviste:
  *  - imagine 16:9 sus, cu pastila de categorie translucidă peste ea;
  *  - titlu mare (max. 3 rânduri);
- *  - rând de metadate: sursă • timp de citire • pastila de piață + buton de salvare.
+ *  - rând de metadate: sursă • data și ora publicării • timp de citire • pastila de piață + salvare.
  *
  * Evenimente: atingere → detaliu; apăsare lungă → meniu contextual (cu vibrație).
  */
@@ -85,6 +93,7 @@ fun HeroNewsCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .readDimmed(article)
             .articleClickable(article, HeroShape, onArticleClick, onLongClick),
         shape = HeroShape,
         colors = CardDefaults.cardColors(containerColor = cardContainer(article)),
@@ -98,7 +107,8 @@ fun HeroNewsCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f),
-                fallbackEmojiSize = 56.sp
+                fallbackEmojiSize = 56.sp,
+                grayscale = article.isRead
             )
             CategoryPill(
                 categorySlug = article.category,
@@ -110,15 +120,23 @@ fun HeroNewsCard(
 
         Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp)) {
             Text(
-                text = article.title,
+                text = article.displayTitle,
                 style = MaterialTheme.typography.titleLarge,
                 color = titleColor(article),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
+            if (article.needsTranslation) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = UNTRANSLATED_LABEL,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = article.summary,
+                text = article.displaySummary,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -160,6 +178,7 @@ fun CompactNewsCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .readDimmed(article)
             .articleClickable(article, CompactShape, onArticleClick, onLongClick),
         shape = CompactShape,
         colors = CardDefaults.cardColors(containerColor = cardContainer(article)),
@@ -179,7 +198,7 @@ fun CompactNewsCard(
                         maxLines = 1
                     )
                     Text(
-                        text = "  •  ${article.source}",
+                        text = "  •  ${article.source}" + if (article.needsTranslation) "  •  $UNTRANSLATED_LABEL" else "",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -188,7 +207,7 @@ fun CompactNewsCard(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = article.title,
+                    text = article.displayTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = titleColor(article),
                     maxLines = 2,
@@ -205,7 +224,8 @@ fun CompactNewsCard(
                 modifier = Modifier
                     .size(88.dp)
                     .clip(ThumbnailShape),
-                fallbackEmojiSize = 32.sp
+                fallbackEmojiSize = 32.sp,
+                grayscale = article.isRead
             )
         }
 
@@ -215,6 +235,8 @@ fun CompactNewsCard(
                 .padding(start = 16.dp, end = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            ReadBadge(article)
+            PublishedLabel(publishedAt = article.publishedAt, modifier = Modifier.padding(end = 10.dp))
             ReadTimeLabel(minutes = article.readTimeMinutes)
             MarketImpactPill(
                 article = article,
@@ -289,6 +311,8 @@ private fun MetaRow(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        ReadBadge(article)
+        PublishedLabel(publishedAt = article.publishedAt, modifier = Modifier.padding(end = 10.dp))
         ReadTimeLabel(minutes = article.readTimeMinutes)
         MarketImpactPill(
             article = article,
@@ -365,6 +389,22 @@ private fun MarketImpactNote(article: NewsArticle, visible: Boolean, modifier: M
     }
 }
 
+/**
+ * Data și ora publicării, scurt și în română („azi, 09:14” / „27 nov., 09:14”).
+ * Nu afișează nimic dacă data lipsește sau nu poate fi citită.
+ */
+@Composable
+fun PublishedLabel(publishedAt: String, modifier: Modifier = Modifier) {
+    val label = PublishedDate.short(publishedAt) ?: return
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = modifier
+    )
+}
+
 /** Timp de citire discret: iconiță ceas + „X min”. */
 @Composable
 fun ReadTimeLabel(minutes: Int, modifier: Modifier = Modifier, suffix: String = "min") {
@@ -403,7 +443,41 @@ private fun BookmarkButton(article: NewsArticle, onBookmarkClick: (String) -> Un
     }
 }
 
-/** Articolele deja citite sunt ușor „estompate”, ca să iasă în evidență cele noi. */
+/**
+ * Articolele citite rămân în feed pe durata perioadei de grație, dar „estompate”
+ * (opacitate redusă + imagine alb-negru), ca să iasă în evidență cele noi.
+ */
+private fun Modifier.readDimmed(article: NewsArticle): Modifier =
+    if (article.isRead) alpha(READ_ALPHA) else this
+
+/** Eticheta „✓ Citit” din rândul de metadate (doar pentru articolele citite). */
+@Composable
+private fun ReadBadge(article: NewsArticle) {
+    if (!article.isRead) return
+    Row(
+        modifier = Modifier.padding(end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Check,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = "Citit",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+private const val READ_ALPHA = 0.55f
+
+private val GrayscaleFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
+/** Fundalul și titlul articolelor citite folosesc tonuri neutre. */
 @Composable
 private fun cardContainer(article: NewsArticle): Color =
     if (article.isRead) MaterialTheme.colorScheme.surfaceContainer
@@ -430,7 +504,8 @@ fun ArticleImage(
     categorySlug: String,
     emoji: String,
     modifier: Modifier = Modifier,
-    fallbackEmojiSize: TextUnit = 40.sp
+    fallbackEmojiSize: TextUnit = 40.sp,
+    grayscale: Boolean = false
 ) {
     if (imageUrl.isNullOrBlank()) {
         ImageFallback(categorySlug, emoji, fallbackEmojiSize, modifier)
@@ -444,6 +519,7 @@ fun ArticleImage(
             .build(),
         contentDescription = null, // decorativă: titlul articolului e citit separat
         contentScale = ContentScale.Crop,
+        colorFilter = if (grayscale) GrayscaleFilter else null,
         modifier = modifier,
         loading = {
             Box(

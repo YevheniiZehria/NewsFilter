@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -6,6 +8,13 @@ plugins {
     alias(libs.plugins.hilt)
     alias(libs.plugins.google.services)
 }
+
+// Cheia Gemini pentru rezumatele știrilor locale: doar din local.properties (nu se versionează).
+// Lipsă → aplicația folosește rezumatul extractiv offline.
+val localProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+val geminiApiKey: String = localProperties.getProperty("GEMINI_API_KEY", "").trim()
 
 android {
     namespace = "ro.newsfilter.app"
@@ -19,6 +28,13 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
+        // Preset „Narator": numele vocii TTS instalate (gol = vocea implicită) + parametri de redare
+        buildConfigField("String", "NARRATOR_VOICE_NAME", "\"${localProperties.getProperty("narrator.voiceName", "")}\"")
+        buildConfigField("float", "NARRATOR_PITCH", "${localProperties.getProperty("narrator.pitch", "0.8")}f")
+        buildConfigField("float", "NARRATOR_RATE", "${localProperties.getProperty("narrator.rate", "0.9")}f")
+        buildConfigField("long", "NARRATOR_PAUSE_MS", "${localProperties.getProperty("narrator.pauseMs", "700")}L")
     }
 
     buildTypes {
@@ -103,6 +119,7 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
+    implementation(libs.firebase.messaging)
 
     // Google Sign-In prin Credential Manager
     implementation(libs.androidx.credentials)

@@ -45,6 +45,10 @@ data class NewsEntity(
     @ColumnInfo(name = "is_read")
     val isRead: Boolean = false,
 
+    /** Momentul citirii (epoch ms); null = necitit sau citit înainte de v6. */
+    @ColumnInfo(name = "read_at")
+    val readAt: Long? = null,
+
     @ColumnInfo(name = "is_bookmarked")
     val isBookmarked: Boolean = false,
 
@@ -58,6 +62,10 @@ data class NewsEntity(
      */
     @ColumnInfo(name = "full_content")
     val fullContent: String? = null,
+
+    /** Titlul tradus în română de AI (Gemini); null = se afișează titlul original. */
+    @ColumnInfo(name = "ai_title")
+    val aiTitle: String? = null,
 
     /**
      * Rezumatul generat de AI (Gemini) în română.
@@ -89,6 +97,13 @@ data class NewsEntity(
 
     @ColumnInfo(name = "market_impact_note")
     val marketImpactNote: String? = null,
+
+    /** Voturile comunității (contoarele din Firestore; actualizate optimist la votul propriu). */
+    @ColumnInfo(name = "upvotes", defaultValue = "0")
+    val upvotes: Int = 0,
+
+    @ColumnInfo(name = "downvotes", defaultValue = "0")
+    val downvotes: Int = 0,
 
     @ColumnInfo(name = "cached_at")
     val cachedAt: Long = System.currentTimeMillis()
