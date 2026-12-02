@@ -225,6 +225,7 @@ private fun ArticleContent(
     ) {
         ArticleImage(
             imageUrl = article.imageUrl,
+            articleUrl = article.articleUrl,
             categorySlug = article.category,
             emoji = article.categoryEmoji,
             modifier = Modifier

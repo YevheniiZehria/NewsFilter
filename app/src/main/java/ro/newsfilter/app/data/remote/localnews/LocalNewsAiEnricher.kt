@@ -16,6 +16,7 @@ import ro.newsfilter.app.domain.model.NewsArticle
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -28,33 +29,35 @@ import kotlin.math.roundToInt
  * 3. fără cheie, offline sau la orice eroare Gemini → rezumat extractiv local (primele propoziții,
  *    etichete după frecvența cuvintelor). Astfel niciun articol nu rămâne gol.
  *
- * Rezultatul se salvează în Room de apelant, deci fiecare articol se procesează o singură dată.
+ * Rezultatul se salvează în Room de apelant, deci un articol reușit se procesează o singură dată.
  */
 @Singleton
 class LocalNewsAiEnricher @Inject constructor(
     private val extractor: LocalArticleExtractor
 ) {
 
-    /** Îmbogățește [articles] (apelantul limitează numărul, ca să rămânem în cota gratuită). */
+    /**
+     * Încercări de extragere eșuate (fără text și fără imagine) per articol, doar în memorie:
+     * după [MAX_EXTRACT_ATTEMPTS] renunțăm, ca un site blocat să nu fie descărcat la fiecare sincronizare.
+     */
+    private val failedExtractions = ConcurrentHashMap<String, Int>()
+    private val failedImageLookups = ConcurrentHashMap<String, Int>()
+
+    /**
+     * Îmbogățește [articles] (apelantul limitează numărul, ca să rămânem în cota gratuită).
+     * Dacă pagina nu a putut fi citită (fără text și fără imagine), articolul se întoarce
+     * **neprocesat** (fără rezumat AI), ca să fie reîncercat la sincronizarea următoare;
+     * după [MAX_EXTRACT_ATTEMPTS] eșecuri primește totuși rezumatul din descrierea RSS.
+     */
     suspend fun enrich(articles: List<NewsArticle>, city: String): List<NewsArticle> = coroutineScope {
         if (articles.isEmpty()) return@coroutineScope emptyList()
-        val permits = Semaphore(EXTRACT_CONCURRENCY)
-        val withText = articles.map { article ->
-            async {
-                permits.withPermit {
-                    val extracted = try {
-                        extractor.extract(article.articleUrl)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        ExtractedArticle(null, null, null, null)
-                    }
-                    article.withExtracted(extracted)
-                }
-            }
-        }.awaitAll()
+        val results = articles.zip(extractAll(articles)).map { (article, e) ->
+            article.withExtracted(e) to shouldRetryLater(article.id, e)
+        }
+        val failed = results.filter { it.second }.map { it.first }
+        val withText = results.filterNot { it.second }.map { it.first }
 
-        val digests = if (BuildConfig.GEMINI_API_KEY.isBlank()) {
+        val digests = if (BuildConfig.GEMINI_API_KEY.isBlank() || withText.isEmpty()) {
             emptyMap()
         } else {
             withText.chunked(AI_BATCH_SIZE).flatMap { batch ->
@@ -69,10 +72,61 @@ class LocalNewsAiEnricher @Inject constructor(
             }.associate { it.key to it.value }
         }
 
-        withText.map { article -> digests[article.id]?.let { article.applyDigest(it) } ?: article.extractiveDigest(city) }
+        failed + withText.map { article -> digests[article.id]?.let { article.applyDigest(it) } ?: article.extractiveDigest(city) }
+    }
+
+    /**
+     * Pas ușor, fără AI, pentru articolele care nu intră în îmbogățirea completă: doar imaginea
+     * editorului, URL-ul real și descrierea din pagină. Articolele rămân neprocesate (rezumatul AI
+     * vine la o sincronizare ulterioară). Întoarce doar articolele la care s-a găsit o imagine.
+     */
+    suspend fun fetchImages(articles: List<NewsArticle>): List<NewsArticle> {
+        val candidates = articles.filter { (failedImageLookups[it.id] ?: 0) < MAX_EXTRACT_ATTEMPTS }
+        if (candidates.isEmpty()) return emptyList()
+        return candidates.zip(extractAll(candidates)).mapNotNull { (article, e) ->
+            if (e.imageUrl == null) {
+                failedImageLookups.merge(article.id, 1, Int::plus)
+                null
+            } else {
+                failedImageLookups.remove(article.id)
+                article.copy(
+                    articleUrl = e.resolvedUrl ?: article.articleUrl,
+                    imageUrl = e.imageUrl,
+                    summary = e.description?.takeIf { it.length > article.summary.length && !it.startsWith(article.title) }
+                        ?: article.summary
+                )
+            }
+        }
     }
 
     // ------------------------------------------------------------------ extragere
+
+    /** True dacă pagina nu a dat nici text, nici imagine și mai avem încercări. */
+    private fun shouldRetryLater(id: String, e: ExtractedArticle): Boolean {
+        if (e.text != null || e.imageUrl != null) {
+            failedExtractions.remove(id)
+            return false
+        }
+        return failedExtractions.merge(id, 1, Int::plus)!! < MAX_EXTRACT_ATTEMPTS
+    }
+
+    /** Descarcă paginile în paralel ([EXTRACT_CONCURRENCY]); orice eroare = câmpuri null. */
+    private suspend fun extractAll(articles: List<NewsArticle>): List<ExtractedArticle> = coroutineScope {
+        val permits = Semaphore(EXTRACT_CONCURRENCY)
+        articles.map { article ->
+            async {
+                permits.withPermit {
+                    try {
+                        extractor.extract(article.articleUrl)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ExtractedArticle(null, null, null, null)
+                    }
+                }
+            }
+        }.awaitAll()
+    }
 
     /** Textul complet = paragrafele paginii; altfel meta description / descrierea RSS (fără „articol complet”). */
     private fun NewsArticle.withExtracted(e: ExtractedArticle): NewsArticle {
@@ -245,6 +299,7 @@ class LocalNewsAiEnricher @Inject constructor(
         const val AI_BATCH_SIZE = 5
         const val MAX_AI_INPUT_CHARS = 4_000
         const val EXTRACT_CONCURRENCY = 4
+        const val MAX_EXTRACT_ATTEMPTS = 3
         const val WORDS_PER_MINUTE = 200
 
         val STOPWORDS = setOf(

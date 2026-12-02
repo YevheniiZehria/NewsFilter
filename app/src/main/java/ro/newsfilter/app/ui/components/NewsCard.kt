@@ -35,8 +35,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,6 +104,7 @@ fun HeroNewsCard(
         Box {
             ArticleImage(
                 imageUrl = article.imageUrl,
+                articleUrl = article.articleUrl,
                 categorySlug = article.category,
                 emoji = article.categoryEmoji,
                 modifier = Modifier
@@ -219,6 +222,7 @@ fun CompactNewsCard(
 
             ArticleImage(
                 imageUrl = article.imageUrl,
+                articleUrl = article.articleUrl,
                 categorySlug = article.category,
                 emoji = article.categoryEmoji,
                 modifier = Modifier
@@ -498,6 +502,14 @@ private fun titleColor(article: NewsArticle): Color =
  * Dimensiunea (înălțime / aspect ratio / formă) se dă prin [modifier].
  * Reutilizată în carduri și în ecranul de detaliu.
  */
+/** „https://site.ro/a/b?x” → „https://site.ro/”; null pentru linkuri invalide sau news.google.com. */
+private fun refererOf(articleUrl: String?): String? {
+    val uri = articleUrl?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return null
+    val host = uri.host?.takeIf { it.isNotBlank() && !it.endsWith("news.google.com") } ?: return null
+    if (uri.scheme != "https" && uri.scheme != "http") return null
+    return "${uri.scheme}://$host/"
+}
+
 @Composable
 fun ArticleImage(
     imageUrl: String?,
@@ -505,16 +517,20 @@ fun ArticleImage(
     emoji: String,
     modifier: Modifier = Modifier,
     fallbackEmojiSize: TextUnit = 40.sp,
-    grayscale: Boolean = false
+    grayscale: Boolean = false,
+    /** Pagina articolului: originea ei se trimite ca `Referer` (unele CDN-uri blochează hotlink-ul fără el). */
+    articleUrl: String? = null
 ) {
     if (imageUrl.isNullOrBlank()) {
         ImageFallback(categorySlug, emoji, fallbackEmojiSize, modifier)
         return
     }
     val context = LocalContext.current
+    val referer = remember(articleUrl) { refererOf(articleUrl) }
     SubcomposeAsyncImage(
         model = ImageRequest.Builder(context)
             .data(imageUrl)
+            .apply { if (referer != null) addHeader("Referer", referer) }
             .crossfade(true)
             .build(),
         contentDescription = null, // decorativă: titlul articolului e citit separat

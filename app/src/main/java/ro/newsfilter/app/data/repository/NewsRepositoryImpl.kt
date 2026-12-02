@@ -104,8 +104,9 @@ class NewsRepositoryImpl @Inject constructor(
      * celorlalte se păstrează. O eroare de rețea nu șterge nimic (cache-ul rămâne pentru offline).
      *
      * Smart Digest local: articolele noi apar imediat (din RSS), apoi cele mai recente
-     * [MAX_LOCAL_ENRICH_PER_SYNC] neprocesate primesc text complet + rezumat ([LocalNewsAiEnricher]).
-     * Câmpurile îmbogățite rămân în Room, deci un articol nu se procesează niciodată de două ori.
+     * [MAX_LOCAL_ENRICH_PER_SYNC] neprocesate primesc text complet + rezumat ([LocalNewsAiEnricher]),
+     * iar celelalte fără imagine primesc doar imaginea editorului (pas fără AI).
+     * Câmpurile îmbogățite rămân în Room; un articol a cărui pagină nu s-a putut citi se reîncearcă.
      */
     override suspend fun syncLocalNews(city: String, country: String) {
         if (city.isBlank() && country.isBlank()) return
@@ -114,7 +115,12 @@ class NewsRepositoryImpl @Inject constructor(
         newsDao.deleteStaleInCategory(Category.LOCAL.slug, fetched.map { it.id })
         val existing = newsDao.getArticlesByIds(fetched.map { it.id }).associateBy { it.id }
         val articles = fetched.map { article ->
-            existing[article.id]?.toDomain()?.takeIf { it.isAiProcessed }?.let { article.withLocalEnrichmentFrom(it) } ?: article
+            val cached = existing[article.id]?.toDomain()
+            when {
+                cached == null -> article
+                cached.isAiProcessed -> article.withLocalEnrichmentFrom(cached)
+                else -> article.withLocalImageFrom(cached)
+            }
         }
         val saved = upsertKeepingLocalState(articles, serverBookmarksWin = false)
         Log.d(TAG, "Știri locale ($city, $country): $saved salvate în cache")
@@ -122,12 +128,20 @@ class NewsRepositoryImpl @Inject constructor(
         val pending = articles.filter { !it.isAiProcessed }
             .sortedByDescending { it.publishedAt }
             .take(MAX_LOCAL_ENRICH_PER_SYNC)
-        if (pending.isEmpty()) return
         val enriched = localNewsEnricher.enrich(pending, city.trim().ifBlank { country.trim() })
-        // Între timp locația se poate schimba (articolele vechi șterse): nu le reintroducem.
-        val stillCached = newsDao.getArticlesByIds(enriched.map { it.id }).map { it.id }.toSet()
-        val enrichedSaved = upsertKeepingLocalState(enriched.filter { it.id in stillCached }, serverBookmarksWin = false)
-        Log.d(TAG, "Știri locale: $enrichedSaved rezumate generate")
+        Log.d(TAG, "Știri locale: ${saveLocalIfStillCached(enriched)} rezumate generate")
+
+        // Restul articolelor fără imagine: doar imaginea / descrierea din pagină, fără AI.
+        val pendingIds = pending.map { it.id }.toSet()
+        val withImages = localNewsEnricher.fetchImages(articles.filter { it.id !in pendingIds && it.imageUrl == null })
+        Log.d(TAG, "Știri locale: ${saveLocalIfStillCached(withImages)} imagini găsite")
+    }
+
+    /** Între timp locația se poate schimba (articolele vechi șterse): nu le reintroducem. */
+    private suspend fun saveLocalIfStillCached(articles: List<NewsArticle>): Int {
+        if (articles.isEmpty()) return 0
+        val stillCached = newsDao.getArticlesByIds(articles.map { it.id }).map { it.id }.toSet()
+        return upsertKeepingLocalState(articles.filter { it.id in stillCached }, serverBookmarksWin = false)
     }
 
     /**
@@ -374,6 +388,13 @@ class NewsRepositoryImpl @Inject constructor(
         aiBullets = cached.aiBullets,
         aiTags = cached.aiTags,
         deepDive = cached.deepDive
+    )
+
+    /** Articol încă neprocesat: păstrăm doar ce a găsit pasul de imagini (altfel RSS-ul l-ar șterge). */
+    private fun NewsArticle.withLocalImageFrom(cached: NewsArticle) = copy(
+        articleUrl = cached.articleUrl,
+        imageUrl = cached.imageUrl ?: imageUrl,
+        summary = cached.summary.takeIf { it.length > summary.length } ?: summary
     )
 
     private fun requireUid(): String =
