@@ -208,13 +208,16 @@ class NewsRepositoryImpl @Inject constructor(
      * (vot nou / schimbat / retras) față de votul anterior de pe server.
      */
     override suspend fun setVote(articleId: String, isPositive: Boolean?): Boolean = voteMutex.withLock {
-        val localBefore = newsDao.getArticleById(articleId)?.userVote
+        val cached = newsDao.getArticleById(articleId)
+        val localBefore = cached?.userVote
         if (localBefore == isPositive) return@withLock true
         newsDao.applyVote(
             articleId, isPositive,
             upDelta = voteDelta(localBefore, isPositive, positive = true),
             downDelta = voteDelta(localBefore, isPositive, positive = false)
         )
+        // Știrile locale nu au document în `articles` (regulile ar respinge batch-ul): votul rămâne pe dispozitiv.
+        if (cached?.category == Category.LOCAL.slug) return@withLock true
         try {
             ensureOnline()
             val voteRef = userCollection(FirestorePaths.VOTES).document(articleId)
@@ -362,7 +365,8 @@ class NewsRepositoryImpl @Inject constructor(
     /** Păstrează conținutul generat anterior pe dispozitiv (RSS-ul aduce din nou doar titlul și linkul). */
     private fun NewsArticle.withLocalEnrichmentFrom(cached: NewsArticle) = copy(
         articleUrl = cached.articleUrl,
-        imageUrl = imageUrl ?: cached.imageUrl,
+        // Imaginea editorului (og:image, salvată la îmbogățire) are prioritate față de miniatura din RSS.
+        imageUrl = cached.imageUrl ?: imageUrl,
         summary = cached.summary,
         readTimeMinutes = cached.readTimeMinutes,
         fullContent = cached.fullContent,

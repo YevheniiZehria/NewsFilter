@@ -47,8 +47,23 @@ class LocalArticleExtractor @Inject constructor() {
             resolvedUrl = resolvedUrl,
             text = extractParagraphs(page.html),
             description = metaContent(page.html, "og:description") ?: metaContent(page.html, "description"),
-            imageUrl = metaContent(page.html, "og:image")?.takeIf { it.startsWith("http") }
+            imageUrl = imageUrlOf(page.html, page.finalUrl)
         )
+    }
+
+    /**
+     * `og:image` (sau `twitter:image`) ca URL absolut HTTPS: rezolvă adresele relative / „//cdn…”
+     * față de pagină și trece http → https (aplicația blochează traficul necriptat).
+     */
+    private fun imageUrlOf(html: String, pageUrl: String): String? {
+        val raw = metaContent(html, "og:image") ?: metaContent(html, "og:image:url")
+            ?: metaContent(html, "twitter:image") ?: return null
+        val absolute = runCatching { URL(URL(pageUrl), raw).toString() }.getOrNull() ?: return null
+        return when {
+            absolute.startsWith("https://") -> absolute
+            absolute.startsWith("http://") -> "https://" + absolute.removePrefix("http://")
+            else -> null
+        }
     }
 
     private class Page(val finalUrl: String, val html: String)
